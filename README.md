@@ -1,0 +1,135 @@
+# rdfox-gs
+
+A lightweight Python wrapper around the [RDFox](https://www.oxfordsemantic.tech/rdfox) REST API.
+
+> **Reference docs:** [docs.oxfordsemantic.tech](https://docs.oxfordsemantic.tech/)
+
+## Requirements
+
+- Python 3.8+
+- A running RDFox endpoint (default: `http://localhost:12110`)
+- [`requests`](https://pypi.org/project/requests/) library
+
+```bash
+pip install requests
+```
+
+## Usage
+
+```python
+from rdfox_client import RDFoxClient
+
+client = RDFoxClient(base_url="http://localhost:12110", data_store="family")
+```
+
+### Create a data store
+
+```python
+client.create_data_store()
+```
+
+### Import Turtle data
+
+```python
+turtle_data = """
+@prefix : <https://rdfox.com/getting-started/> .
+
+:peter a :Person ; :forename "Peter" ; :marriedTo :lois .
+:lois  a :Person ; :forename "Lois" .
+"""
+client.import_data(turtle_data)
+```
+
+### Run a SPARQL SELECT query
+
+```python
+response = client.run_query("SELECT ?p ?n WHERE { ?p a :Person . ?p :forename ?n }")
+print(response.json())
+```
+
+By default the response is `application/sparql-results+json`. Pass a different `accept` string for other formats.
+
+### Insert data via SPARQL UPDATE
+
+```python
+client.insert_data_via_sparql(
+    "INSERT { ?x :marriedTo ?y } WHERE { ?y :marriedTo ?x }"
+)
+```
+
+### Add Datalog reasoning rules
+
+```python
+client.add_rules("[?p, :hasChild, ?c] :- [?c, :hasParent, ?p] .")
+```
+
+Rules are materialised immediately — derived facts become queryable right away.
+
+### Delete facts
+
+```python
+client.delete_facts("[:stewie, :hasParent, :lois] .")
+```
+
+Deleting an explicit fact also retracts any derived facts that depended on it.
+
+## Example: family knowledge graph
+
+The following end-to-end example uses the included `data.ttl` and `hasChild.dlog` files.
+
+**`data.ttl`** — six members of the Griffin family with `:hasParent`, `:marriedTo`, and `:gender` relationships (21 triples total).  
+**`hasChild.dlog`** — a single Datalog rule that derives `:hasChild` from `:hasParent`:
+
+```
+[?p, :hasChild, ?c] :- [?c, :hasParent, ?p] .
+```
+
+```python
+from rdfox_client import RDFoxClient
+
+client = RDFoxClient(base_url="http://localhost:12110", data_store="family")
+
+# 1. Create the data store
+client.create_data_store()
+
+# 2. Load the family triples from data.ttl
+with open("data.ttl") as f:
+    client.import_data(f.read())
+
+# 3. Query all persons and their forenames
+response = client.run_query(
+    "SELECT ?p ?n WHERE { ?p a :Person . ?p :forename ?n }"
+)
+print(response.json())
+
+# 4. Make :marriedTo symmetric
+client.insert_data_via_sparql(
+    "INSERT { ?x :marriedTo ?y } WHERE { ?y :marriedTo ?x }"
+)
+
+# 5. Add the :hasChild reasoning rule from hasChild.dlog
+with open("hasChild.dlog") as f:
+    client.add_rules(f.read())
+
+# 6. Query derived :hasChild relationships (4 results expected)
+response = client.run_query("SELECT ?p ?c WHERE { ?p :hasChild ?c }")
+print(response.json())
+
+# 7. Delete one fact — derived facts that depended on it are also retracted
+client.delete_facts("[:stewie, :hasParent, :lois] .")
+
+# 8. Requery — :lois :hasChild :stewie no longer appears
+response = client.run_query("SELECT ?p ?c WHERE { ?p :hasChild ?c }")
+print(response.json())
+```
+
+## API reference
+
+| Method | Description |
+|---|---|
+| `create_data_store()` | Create the data store (raises on conflict) |
+| `import_data(turtle)` | Import Turtle-formatted RDF; also imports prefix declarations |
+| `run_query(sparql, accept?)` | Execute a SPARQL SELECT/ASK; returns raw `requests.Response` |
+| `insert_data_via_sparql(update)` | Execute a SPARQL INSERT/DELETE/UPDATE |
+| `add_rules(datalog)` | Add Datalog rules and trigger re-materialisation |
+| `delete_facts(datalog)` | Delete explicit facts (cascades to derived facts) |
